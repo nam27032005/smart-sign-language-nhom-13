@@ -295,7 +295,10 @@ export default function Layout({ children }: LayoutProps) {
                 </Button>
               ) : null}
               <button
-                onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+                type="button"
+                aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+                aria-expanded={mobileMenuOpen}
+                onClick={() => setMobileMenuOpen((open) => !open)}
                 className="text-foreground p-1"
               >
                 {mobileMenuOpen ? <X size={24} /> : <Menu size={24} />}

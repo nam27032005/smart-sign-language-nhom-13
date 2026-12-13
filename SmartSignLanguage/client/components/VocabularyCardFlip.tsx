@@ -3,7 +3,8 @@ import { VocabularyCard as VocabType } from "@shared/vocabulary";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { RotateCw, Check, X, Play } from "lucide-react";
+import { RotateCw, Check, X } from "lucide-react";
+import SignVideo from "@/components/SignVideo";
 import { categoryLabels, difficultyLabels } from "@shared/vocabulary";
 
 interface VocabularyCardProps {
@@ -93,7 +94,8 @@ export default function VocabularyCardComponent({
           <div className="flex flex-col items-center justify-start h-full pt-4 gap-2 animate-fadeIn">
             {/* Video Player */}
             <div className="w-full max-w-2xl rounded-2xl overflow-hidden bg-black flex items-center justify-center shadow-2xl">
-              <video
+              <SignVideo
+                src={card.videoUrl}
                 className={`w-full h-auto bg-black ${
                   compact ? "max-h-[13rem]" : "max-h-[24rem]"
                 }`}
@@ -101,16 +103,10 @@ export default function VocabularyCardComponent({
                 autoPlay
                 loop
                 muted
+                playsInline
                 onPlay={handleVideoPlay}
-              >
-                <source src={card.videoUrl} type="video/mp4" />
-                <div className="flex items-center justify-center h-64 bg-muted text-muted-foreground">
-                  <div className="text-center">
-                    <Play className="h-12 w-12 mx-auto mb-2 opacity-50" />
-                    <p className="text-sm">No video</p>
-                  </div>
-                </div>
-              </video>
+                onClick={(event) => event.stopPropagation()}
+              />
             </div>
 
             <div className="text-center">

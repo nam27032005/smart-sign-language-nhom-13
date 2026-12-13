@@ -4,6 +4,7 @@ import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Check, X, RotateCw } from "lucide-react";
 import { cn } from "@/lib/utils";
+import SignVideo from "@/components/SignVideo";
 
 interface VocabularyCardProps {
   card: IVocabularyCard;
@@ -73,13 +74,15 @@ export default function VocabularyCard({
             {/* Video Preview */}
             <div className="bg-black/30 rounded-xl overflow-hidden aspect-video flex items-center justify-center">
               {showVideo ? (
-                <video
+                <SignVideo
                   src={card.videoUrl}
                   className="w-full h-full object-cover"
                   autoPlay
                   loop
                   muted
                   controls
+                  playsInline
+                  onClick={(event) => event.stopPropagation()}
                 />
               ) : (
                 <Button

@@ -1,83 +1,60 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import Layout from "@/components/Layout";
+import SignVideo from "@/components/SignVideo";
 import { PremiumPageHeader } from "@/components/PremiumPage";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { useQuery } from "@tanstack/react-query";
 import { Search, Video } from "lucide-react";
 import {
   categoryLabels,
   difficultyLabels,
-  vocabularyCards,
+  type VocabularyCard,
 } from "@shared/vocabulary";
 
-const stopWords = new Set([
-  "a",
-  "an",
-  "are",
-  "find",
-  "for",
-  "i",
-  "is",
-  "lookup",
-  "me",
-  "need",
-  "of",
-  "please",
-  "search",
-  "show",
-  "the",
-  "to",
-  "want",
-]);
-
-function normalizeText(value: string) {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function queryTerms(value: string) {
-  const normalized = normalizeText(value);
-  if (!normalized) return [];
-  const terms = normalized
-    .split(" ")
-    .filter((term) => term && !stopWords.has(term));
-  return terms.length > 0 ? terms : [normalized];
-}
+type DictionaryEntry = Omit<VocabularyCard, "videoUrl" | "category" | "difficulty"> & Partial<Pick<VocabularyCard, "category" | "difficulty">> & {
+  videoUrl: string | null;
+  mediaStatus: "available" | "missing";
+};
 
 export default function Lookup() {
+  const [language, setLanguage] = useState<"asl" | "vsl">("asl");
   const [query, setQuery] = useState("");
-  const [selectedCardId, setSelectedCardId] = useState(
-    vocabularyCards[0]?.id ?? "",
-  );
+  const [settledQuery, setSettledQuery] = useState("");
+  const [selectedCardId, setSelectedCardId] = useState("");
+  const queryError = query.length > 120
+    ? "Enter no more than 120 characters."
+    : !/[\p{L}\p{N}]/u.test(query)
+      ? "Enter a word or phrase to search."
+      : "";
 
-  const terms = useMemo(() => queryTerms(query), [query]);
-  const results = useMemo(() => {
-    const cards =
-      terms.length === 0
-        ? vocabularyCards
-        : vocabularyCards.filter((card) => {
-            const word = normalizeText(card.word);
-            return terms.some((term) => word.includes(term));
-          });
-    return cards
-      .slice()
-      .sort((first, second) => first.word.localeCompare(second.word));
-  }, [terms]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledQuery(query), 200);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const isQueryReady = !queryError && settledQuery === query;
+  const { data, isPending, isError } = useQuery({
+    queryKey: ["dictionary", language, settledQuery],
+    queryFn: async ({ signal }): Promise<{ entries: DictionaryEntry[] }> => {
+      const search = new URLSearchParams({ q: settledQuery, language });
+      const response = await fetch(`/api/content/dictionary?${search}`, { signal });
+      if (!response.ok) throw new Error("Could not search the vocabulary.");
+      return response.json();
+    },
+    enabled: isQueryReady,
+    retry: false,
+  });
+  const results = isQueryReady ? data?.entries ?? [] : [];
+  const resultsMessage = queryError || (!isQueryReady || isPending
+    ? "Searching vocabulary..."
+    : isError
+      ? "Vocabulary search is unavailable. Try again."
+      : "No matching vocabulary word found.");
 
   const selectedCard =
     results.find((card) => card.id === selectedCardId) || results[0] || null;
-
-  useEffect(() => {
-    if (results.length === 0) return;
-    if (!results.some((card) => card.id === selectedCardId)) {
-      setSelectedCardId(results[0].id);
-    }
-  }, [results, selectedCardId]);
 
   return (
     <Layout>
@@ -102,14 +79,27 @@ export default function Lookup() {
                 </p>
               </div>
 
+              <label className="flex items-center gap-2 text-sm">
+                Sign language
+                <select className="rounded-md border bg-background p-2" value={language}
+                  onChange={(event) => setLanguage(event.target.value === "vsl" ? "vsl" : "asl")}>
+                  <option value="asl">ASL</option>
+                  <option value="vsl">VSL</option>
+                </select>
+              </label>
+              {language === "vsl" && <p className="text-sm text-muted-foreground">VSL vocabulary comes from the model catalog and curated additions. Available videos are marked in each result.</p>}
+
               {/* Search input — thêm focus ring xanh đồng nhất với Index */}
               <div className="relative" data-tour="lookup-search">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
+                  aria-label="Search vocabulary"
+                  aria-describedby="dictionary-search-message"
+                  aria-invalid={query.length > 120}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   className="pl-9 border-slate-200 dark:border-slate-700 focus-visible:ring-[#0056d2] focus-visible:border-[#0056d2]"
-                  placeholder="Example: ch, school, thank you"
+                  placeholder={language === "vsl" ? "Example: anh em" : "Example: ch, school, thank you"}
                 />
               </div>
 
@@ -125,10 +115,11 @@ export default function Lookup() {
               <div
                 className="max-h-[520px] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800"
                 data-tour="lookup-results"
+                aria-live="polite"
               >
                 {results.length === 0 ? (
-                  <div className="p-6 text-sm text-slate-400 text-center">
-                    No matching vocabulary word found.
+                  <div id="dictionary-search-message" className="p-6 text-sm text-slate-500 text-center">
+                    {resultsMessage}
                   </div>
                 ) : (
                   results.map((card) => {
@@ -138,6 +129,7 @@ export default function Lookup() {
                         key={card.id}
                         type="button"
                         onClick={() => setSelectedCardId(card.id)}
+                        aria-pressed={isSelected}
                         className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm transition-all duration-150 ${
                           isSelected
                             ? "border-l-[3px] border-l-[#0056d2] bg-blue-50 dark:bg-blue-950/30 pl-[13px]"
@@ -156,7 +148,7 @@ export default function Lookup() {
                               : "bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300"
                           }`}
                         >
-                          {categoryLabels[card.category]}
+                          {card.category ? categoryLabels[card.category] : card.mediaStatus === "available" ? "Video available" : "Video missing"}
                         </span>
                       </button>
                     );
@@ -178,28 +170,33 @@ export default function Lookup() {
                         {selectedCard.description}
                       </p>
                     </div>
-                    <Badge variant="secondary">
+                    {selectedCard.category && <Badge variant="secondary">
                       {categoryLabels[selectedCard.category]}
-                    </Badge>
+                    </Badge>}
                   </div>
 
-                  <div className="overflow-hidden rounded-md bg-black">
-                    <video
-                      key={selectedCard.videoUrl}
-                      className="block w-full aspect-video"
-                      controls
-                      autoPlay
-                      muted
-                      playsInline
-                    >
-                      <source src={selectedCard.videoUrl} type="video/mp4" />
-                    </video>
-                  </div>
+                  {selectedCard.mediaStatus === "available" && selectedCard.videoUrl ? (
+                    <div className="overflow-hidden rounded-md bg-black">
+                      <SignVideo
+                        key={selectedCard.videoUrl}
+                        src={selectedCard.videoUrl}
+                        className="block w-full aspect-video"
+                        controls
+                        autoPlay
+                        muted
+                        playsInline
+                      />
+                    </div>
+                  ) : (
+                    <p role="status" className="rounded-md bg-muted p-4 text-sm text-muted-foreground">
+                      No sign video is available for this word.
+                    </p>
+                  )}
 
                   <div className="flex flex-wrap gap-2">
-                    <Badge variant="outline">
+                    {selectedCard.difficulty && <Badge variant="outline">
                       {difficultyLabels[selectedCard.difficulty]}
-                    </Badge>
+                    </Badge>}
                     {selectedCard.example && (
                       <Badge variant="outline">{selectedCard.example}</Badge>
                     )}

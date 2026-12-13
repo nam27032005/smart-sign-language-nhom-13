@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import Layout from "@/components/Layout";
+import SignVideo from "@/components/SignVideo";
 import { PremiumPageHeader } from "@/components/PremiumPage";
 import {
   Accordion,
@@ -13,7 +14,10 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useAuthStore } from "@/hooks/use-auth";
-import { useLearningStore } from "@/hooks/use-learning-store";
+import {
+  useLearningStore,
+  type RecognitionPracticeResult,
+} from "@/hooks/use-learning-store";
 import { lessons, type Lesson } from "@shared/curriculum";
 import {
   categoryLabels,
@@ -29,7 +33,6 @@ import {
   Flame,
   Hand,
   ListChecks,
-  PlayCircle,
   Trophy,
   X,
 } from "lucide-react";
@@ -104,10 +107,13 @@ const topicImages: Record<Category, string> = {
 };
 
 export default function Dashboard() {
-  const { user, isAuthenticated } = useAuthStore();
+  const { user, isAuthenticated, token } = useAuthStore();
   const learningStore = useLearningStore();
   const userId = user?.id || "guest";
   const [analytics, setAnalytics] = useState<LearnerAnalytics | null>(null);
+  const [practiceHistory, setPracticeHistory] = useState<
+    Array<RecognitionPracticeResult & { id: string; userId: string }>
+  >([]);
   const [dashboardCards, setDashboardCards] =
     useState<VocabType[]>(vocabularyCards);
   const [dashboardLessons, setDashboardLessons] = useState<Lesson[]>(lessons);
@@ -300,6 +306,29 @@ export default function Dashboard() {
     };
   }, [isAuthenticated]);
 
+  useEffect(() => {
+    setPracticeHistory([]);
+    if (!isAuthenticated || !token) return;
+    const controller = new AbortController();
+    void fetch("/api/learning/recognition-practice/history?limit=5", {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const { results } = await response.json();
+        if (!controller.signal.aborted && Array.isArray(results)) {
+          setPracticeHistory(results);
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          console.error("Failed to load recognition practice history:", error);
+        }
+      });
+    return () => controller.abort();
+  }, [isAuthenticated, token]);
+
   const findCard = (cardId: string) =>
     dashboardCards.find((card) => card.id === cardId);
 
@@ -462,6 +491,29 @@ export default function Dashboard() {
               recentReviews={recentReviews}
               findCard={findCard}
             />
+
+            {isAuthenticated && practiceHistory.some((result) => result.userId === userId) && (
+              <Card className={`${cardStyle} p-4 sm:p-5`}>
+                <h2 className="text-lg font-bold">Recent recognition practice</h2>
+                <ul className="mt-3 divide-y divide-border">
+                  {practiceHistory
+                    .filter((result) => result.userId === userId)
+                    .map((result) => (
+                      <li key={result.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <span>{result.expectedWord}</span>
+                        <span className="flex items-center gap-2">
+                          <Badge variant={result.isCorrect ? "default" : "secondary"}>
+                            {result.isCorrect ? "Passed" : "Try again"}
+                          </Badge>
+                          <span className="text-xs text-muted-foreground">
+                            {formatDate(result.createdAt)}
+                          </span>
+                        </span>
+                      </li>
+                    ))}
+                </ul>
+              </Card>
+            )}
           </section>
 
           <section className="space-y-4" data-tour="dashboard-focus">
@@ -568,21 +620,16 @@ export default function Dashboard() {
               </button>
             </div>
             <div className="p-4">
-              {selectedVideoCard.videoUrl ? (
-                <video
-                  key={selectedVideoCard.id}
-                  src={selectedVideoCard.videoUrl}
-                  autoPlay
-                  loop
-                  controls
-                  className="aspect-video w-full rounded-lg bg-black"
-                />
-              ) : (
-                <div className="flex aspect-video flex-col items-center justify-center gap-2 rounded-lg bg-muted text-muted-foreground">
-                  <PlayCircle className="h-10 w-10" />
-                  <p className="text-sm">No video available</p>
-                </div>
-              )}
+              <SignVideo
+                key={selectedVideoCard.videoUrl}
+                src={selectedVideoCard.videoUrl}
+                autoPlay
+                loop
+                muted
+                controls
+                playsInline
+                className="aspect-video w-full rounded-lg bg-black"
+              />
             </div>
           </div>
         </div>

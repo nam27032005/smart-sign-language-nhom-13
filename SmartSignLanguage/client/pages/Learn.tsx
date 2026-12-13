@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import SignVideo from "@/components/SignVideo";
 import Layout from "@/components/Layout";
 import { PremiumPageHeader } from "@/components/PremiumPage";
 import VocabularyCardFlip from "@/components/VocabularyCardFlip";
@@ -115,7 +117,132 @@ const uniqueQuestionsByCard = (
   return unique;
 };
 
+function LearnLanguage() {
+  const [params, setParams] = useSearchParams();
+  return (
+    <label className="flex items-center gap-2 text-sm">
+      Sign language
+      <select
+        className="rounded-md border bg-background p-2"
+        value={params.get("language") === "vsl" ? "vsl" : "asl"}
+        onChange={(event) => {
+          const next = new URLSearchParams(params);
+          if (event.target.value === "vsl") next.set("language", "vsl");
+          else next.delete("language");
+          setParams(next);
+        }}
+      >
+        <option value="asl">ASL</option>
+        <option value="vsl">VSL</option>
+      </select>
+    </label>
+  );
+}
+
+interface VslStudyCard {
+  id: string;
+  word: string;
+  description: string;
+  videoUrl: string | null;
+}
+
+function VslLearn() {
+  const userId = useAuthStore((state) => state.user?.id) ?? "guest";
+  const learning = useLearningStore();
+  const [index, setIndex] = useState(0);
+  const catalog = useQuery({
+    queryKey: ["vsl-catalog"],
+    queryFn: async ({ signal }): Promise<{ entries: VslStudyCard[] }> => {
+      const response = await fetch("/api/content/vsl-catalog", { signal });
+      if (!response.ok) throw new Error("VSL vocabulary could not be loaded.");
+      return response.json();
+    },
+  });
+  const cards = catalog.data?.entries ?? [];
+  const current = cards[index];
+  const isStudied = (id: string) => learning.understoodCards.has(`${userId}:${id}`);
+  const playable = cards.filter((card) => card.videoUrl);
+  const studied = playable.filter((card) => isStudied(card.id)).length;
+
+  return (
+    <Layout>
+      <main className="ssl-app-page px-4">
+        <div className="ssl-page-shell space-y-5 py-7">
+          <PremiumPageHeader
+            eyebrow="VSL vocabulary"
+            title="Learn Vietnamese Sign Language"
+            description="Study individual signs from the VSL video catalog."
+            icon={<BookOpen className="h-6 w-6" />}
+          />
+          <LearnLanguage />
+          {catalog.isPending && <p role="status">Loading VSL vocabulary…</p>}
+          {catalog.isError && (
+            <div className="space-y-2" role="alert">
+              <p>VSL vocabulary could not be loaded.</p>
+              <Button onClick={() => void catalog.refetch()}>Retry</Button>
+            </div>
+          )}
+          {current && (
+            <Card className="mx-auto max-w-2xl space-y-4 p-5">
+              <label className="flex flex-wrap items-center gap-2 text-sm">
+                Vocabulary sign
+                <select
+                  value={index}
+                  onChange={(event) => setIndex(Number(event.target.value))}
+                  className="max-w-full rounded-md border bg-background p-2"
+                >
+                  {cards.map((card, i) => (
+                    <option key={card.id} value={i}>{card.word}</option>
+                  ))}
+                </select>
+              </label>
+              <p className="text-sm text-muted-foreground">
+                {index + 1} / {cards.length} signs · {studied} / {playable.length} videos studied
+              </p>
+              <Progress value={playable.length ? (studied / playable.length) * 100 : 0} aria-label="VSL video study progress" />
+              <h2 className="text-2xl font-semibold" lang="vi">{current.word}</h2>
+              {current.description && <p>{current.description}</p>}
+              {current.videoUrl ? (
+                <SignVideo key={current.id} src={current.videoUrl} controls playsInline className="max-h-96 w-full rounded-md bg-black" />
+              ) : (
+                <p role="status">No video is available for this sign.</p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" disabled={index === 0} onClick={() => setIndex(index - 1)}>Previous</Button>
+                <Button variant="outline" disabled={index >= cards.length - 1} onClick={() => setIndex(index + 1)}>Next</Button>
+                {current.videoUrl && (
+                  <Button
+                    aria-pressed={isStudied(current.id)}
+                    onClick={() => {
+                      learning.addProgress(current.id, userId);
+                      if (isStudied(current.id)) learning.unmarkCardUnderstood(current.id, userId);
+                      else learning.markCardUnderstood(current.id, userId);
+                    }}
+                  >
+                    {isStudied(current.id) ? "Mark for review" : "Mark as studied"}
+                  </Button>
+                )}
+              </div>
+              {learning.progressSyncErrorFor === userId && (
+                <div role="alert" className="space-y-2">
+                  <p>Progress is saved on this device. It could not sync to your account.</p>
+                  <Button variant="outline" onClick={() => void learning.syncToServer(userId)}>Retry sync</Button>
+                </div>
+              )}
+            </Card>
+          )}
+        </div>
+      </main>
+    </Layout>
+  );
+}
+
 export default function Learn() {
+  const [params] = useSearchParams();
+  return params.get("language") === "vsl" ? <VslLearn /> : <AslLearn />;
+}
+
+function AslLearn() {
   const { toast } = useToast();
   const { user } = useAuthStore();
   const location = useLocation();
@@ -132,6 +259,7 @@ export default function Learn() {
   const [selectedQuizCategory, setSelectedQuizCategory] =
     useState<Category>("greeting");
   const [currentCardIndex, setCurrentCardIndex] = useState(0);
+  const [recognitionWords, setRecognitionWords] = useState<string[]>([]);
   const [quizMode, setQuizMode] = useState(false);
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
   const [quizContext, setQuizContext] = useState<QuizContext>({ type: "free" });
@@ -142,6 +270,26 @@ export default function Learn() {
   const [localQuizScores, setLocalQuizScores] = useState<
     Record<string, number>
   >({});
+
+  useEffect(() => {
+    if (activeTab !== "learn") return;
+    const controller = new AbortController();
+    const baseUrl = import.meta.env.VITE_API_URL || "http://localhost:8000";
+    void fetch(`${baseUrl}/api/gestures?mode=words`, {
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const data: { gestures?: string[] } = await response.json();
+        if (!controller.signal.aborted && Array.isArray(data.gestures)) {
+          setRecognitionWords(data.gestures.map((word) => word.toLowerCase()));
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRecognitionWords([]);
+      });
+    return () => controller.abort();
+  }, [activeTab]);
 
   useEffect(() => {
     const nextTab = getTabFromPath(location.pathname);
@@ -382,7 +530,6 @@ export default function Learn() {
   };
 
   const startLesson = (lesson: Lesson) => {
-    learningStore.startLesson(lesson.id, userId);
     setSelectedLessonId(lesson.id);
     setCurrentCardIndex(0);
     navigateToTab("learn");
@@ -390,6 +537,7 @@ export default function Learn() {
 
   const handleMarkCorrect = () => {
     if (!currentCard || !selectedLesson) return;
+    if (!getLessonProgress(selectedLesson.id)) learningStore.startLesson(selectedLesson.id, userId);
     const progressKey = `${userId}:${currentCard.id}`;
     if (!learningStore.progress.has(progressKey)) {
       learningStore.addProgress(currentCard.id, userId);
@@ -401,6 +549,7 @@ export default function Learn() {
 
   const handleMarkWrong = () => {
     if (!currentCard || !selectedLesson) return;
+    if (!getLessonProgress(selectedLesson.id)) learningStore.startLesson(selectedLesson.id, userId);
     const progressKey = `${userId}:${currentCard.id}`;
     if (!learningStore.progress.has(progressKey)) {
       learningStore.addProgress(currentCard.id, userId);
@@ -601,6 +750,19 @@ export default function Learn() {
 
   return (
     <Layout>
+      {learningStore.progressSyncPendingFor === userId && (
+        <p role="status" className="mx-auto max-w-5xl px-4 py-3">
+          Syncing progress to your account…
+        </p>
+      )}
+      {learningStore.progressSyncErrorFor === userId && (
+        <div role="alert" className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3">
+          <p>Progress is saved on this device. It could not sync to your account.</p>
+          <Button variant="outline" onClick={() => void learningStore.syncToServer(userId)}>
+            Retry sync
+          </Button>
+        </div>
+      )}
       <div className="ssl-app-page px-4">
         <div
           className={`ssl-page-shell ${
@@ -615,6 +777,7 @@ export default function Learn() {
             description="Follow structured visual lessons, practice at your own pace, and build confidence one milestone at a time."
             icon={<BookOpen className="h-6 w-6" />}
           />
+          <LearnLanguage />
 
           {activeTab !== "learn" && activeTab !== "quiz" && (
             <>
@@ -880,6 +1043,26 @@ export default function Learn() {
                       <p className="text-sm text-muted-foreground">
                         Watch the sign, copy it, then tap.
                       </p>
+                      {selectedLesson &&
+                        recognitionWords.includes(currentCard.word.trim().toLowerCase()) && (
+                          <Button
+                            variant="outline"
+                            className="gap-2"
+                            onClick={() =>
+                              navigate("/recognition", {
+                                state: {
+                                  mode: "lesson-practice",
+                                  lessonId: selectedLesson.id,
+                                  cardId: currentCard.id,
+                                  expectedWord: currentCard.word,
+                                },
+                              })
+                            }
+                          >
+                            <Target className="h-4 w-4" />
+                            Practice with camera
+                          </Button>
+                        )}
                     </div>
                     <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_280px]">
                       <VocabularyCardFlip

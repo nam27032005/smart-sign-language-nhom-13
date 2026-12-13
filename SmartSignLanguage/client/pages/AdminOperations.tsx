@@ -155,7 +155,7 @@ export default function AdminOperations() {
       headers.join(","),
       ...rows.map((row) =>
         headers
-          .map((header) => `"${String(row[header] ?? "").replaceAll('"', '""')}"`)
+          .map((header) => `"${String(row[header] ?? "").replace(/"/g, '""')}"`)
           .join(","),
       ),
     ].join("\n");

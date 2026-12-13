@@ -1,3 +1,5 @@
+import SignVideo from "@/components/SignVideo";
+import { useQuery } from "@tanstack/react-query";
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
 import Layout from "@/components/Layout";
 import { PremiumPageHeader } from "@/components/PremiumPage";
@@ -25,6 +27,7 @@ type SequenceItem = {
 };
 
 const LANDMARK_DATA_URL = "/data/combined_avg_landmarks.json";
+const DEMO_LANDMARK_DATA_URL = "/data/demo-numbers-landmarks.json";
 const FRAME_INTERVAL_MS = 55;
 const CANVAS_WIDTH = 960;
 const CANVAS_HEIGHT = 640;
@@ -141,55 +144,18 @@ const samples = [
   "What is your name?",
 ];
 
-const fallbackSigns = [
-  "hello",
-  "thank",
-  "thank you",
-  "how",
-  "you",
-  "happy",
-  "father",
-  "mother",
-  "sister",
-  "brother",
-  "family",
-  "book",
-  "finish",
-  "go",
-  "good",
-  "help",
-  "like",
-  "what",
-  "who",
-  "yes",
-  "no",
-  "black",
-  "red",
-  "blue",
-  "yellow",
-  "pink",
-  "zero",
-  "one",
-  "two",
-  "three",
-  "four",
-  "five",
-  "six",
-  "seven",
-  "eight",
-  "nine",
-  "0",
-  "1",
-  "2",
-  "3",
-  "4",
-  "5",
-  "6",
-  "7",
-  "8",
-  "9",
-  ..."abcdefghijklmnopqrstuvwxyz".split(""),
-];
+const numberNames = ["zero", "one", "two", "three", "four", "five", "six"];
+const demoSamples = ["0 1 2", "Three four five six"];
+
+async function fetchLandmarks(url: string) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const data = (await response.json()) as LandmarkData;
+  if (!data || !Object.values(data).some((frames) => Array.isArray(frames) && frames.length > 0)) {
+    throw new Error("No landmark frames in dataset");
+  }
+  return data;
+}
 
 function normalizeText(value: string) {
   return value
@@ -197,116 +163,6 @@ function normalizeText(value: string) {
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function hashWord(word: string) {
-  return Array.from(word).reduce((hash, char) => hash + char.charCodeAt(0), 0);
-}
-
-function makePose(): Point[] {
-  const pose = Array.from({ length: 29 }, () => ({ x: 0.5, y: 0.5 }));
-  pose[0] = { x: 0.5, y: 0.18 };
-  pose[1] = { x: 0.47, y: 0.16 };
-  pose[2] = { x: 0.46, y: 0.14 };
-  pose[3] = { x: 0.45, y: 0.12 };
-  pose[4] = { x: 0.53, y: 0.16 };
-  pose[5] = { x: 0.54, y: 0.14 };
-  pose[6] = { x: 0.55, y: 0.12 };
-  pose[7] = { x: 0.43, y: 0.17 };
-  pose[8] = { x: 0.57, y: 0.17 };
-  pose[9] = { x: 0.47, y: 0.24 };
-  pose[10] = { x: 0.53, y: 0.24 };
-  pose[11] = { x: 0.36, y: 0.34 };
-  pose[12] = { x: 0.64, y: 0.34 };
-  pose[13] = { x: 0.32, y: 0.52 };
-  pose[14] = { x: 0.68, y: 0.52 };
-  pose[15] = { x: 0.3, y: 0.7 };
-  pose[16] = { x: 0.7, y: 0.7 };
-  pose[23] = { x: 0.42, y: 0.78 };
-  pose[24] = { x: 0.58, y: 0.78 };
-  pose[25] = { x: 0.42, y: 0.95 };
-  pose[26] = { x: 0.58, y: 0.95 };
-  pose[27] = { x: 0.42, y: 1.1 };
-  pose[28] = { x: 0.58, y: 1.1 };
-  return pose;
-}
-
-function makeHand(
-  cx: number,
-  cy: number,
-  scale: number,
-  openness: number,
-): Point[] {
-  const points: Point[] = [{ x: cx, y: cy }];
-  const fingerBases = [-0.08, -0.03, 0.02, 0.07, 0.11];
-  const lengths = [0.08, 0.13, 0.15, 0.13, 0.1];
-
-  fingerBases.forEach((base, fingerIndex) => {
-    const bend = (1 - openness) * (0.04 + fingerIndex * 0.003);
-    for (let joint = 1; joint <= 4; joint += 1) {
-      points.push({
-        x: cx + (base + bend * joint) * scale,
-        y: cy - lengths[fingerIndex] * scale * (joint / 4) * openness,
-      });
-    }
-  });
-
-  return points.slice(0, 21);
-}
-
-function makeFrame(label: string, phase: number): SignFrame {
-  const hash = hashWord(label);
-  const pose = makePose();
-  const wave = Math.sin(phase * Math.PI * 2);
-  const alternate = Math.cos(phase * Math.PI * 2);
-  const baseX = 0.5 + ((hash % 7) - 3) * 0.015;
-  const baseY = 0.52 + ((hash % 5) - 2) * 0.015;
-  const spread = 0.13 + (hash % 4) * 0.015;
-  const openness = 0.45 + (hash % 6) / 10 + wave * 0.08;
-
-  pose[15] = {
-    x: baseX - spread + wave * 0.04,
-    y: baseY + alternate * 0.04,
-  };
-  pose[16] = {
-    x: baseX + spread - wave * 0.04,
-    y: baseY - alternate * 0.04,
-  };
-  pose[13] = {
-    x: (pose[11].x + pose[15].x) / 2,
-    y: (pose[11].y + pose[15].y) / 2,
-  };
-  pose[14] = {
-    x: (pose[12].x + pose[16].x) / 2,
-    y: (pose[12].y + pose[16].y) / 2,
-  };
-
-  return {
-    label,
-    pose,
-    left_hand: makeHand(pose[15].x, pose[15].y, 1, openness),
-    right_hand: makeHand(
-      pose[16].x,
-      pose[16].y,
-      1,
-      1 - (openness - 0.35) / 1.2,
-    ),
-  };
-}
-
-function createFallbackLandmarkData(): LandmarkData {
-  return Object.fromEntries(
-    fallbackSigns.map((label) => [
-      label,
-      Array.from({ length: 18 }, (_, index) =>
-        makeFrame(label, index / 18),
-      ).map((frame) => ({
-        pose: frame.pose,
-        left_hand: frame.left_hand,
-        right_hand: frame.right_hand,
-      })),
-    ]),
-  );
 }
 
 function maxPhraseLength(data: LandmarkData) {
@@ -485,7 +341,7 @@ function drawFrame(canvas: HTMLCanvasElement, frame?: SignFrame) {
   }
 
   const label = frame.label.toLowerCase();
-  const drawLeftHand = !RIGHT_HAND_ONLY_SIGNS.has(label);
+  const drawLeftHand = !RIGHT_HAND_ONLY_SIGNS.has(label) || frame.right_hand.length === 0;
   const drawRightHand = true;
 
   drawConnections(
@@ -525,7 +381,55 @@ function drawFrame(canvas: HTMLCanvasElement, frame?: SignFrame) {
   context.fillText(frame.label.toUpperCase(), 24, 42);
 }
 
+function VslTranslation() {
+  const [draft, setDraft] = useState("");
+  const [input, setInput] = useState("");
+  const [selected, setSelected] = useState(0);
+  const query = useQuery({
+    queryKey: ["vsl-translation", input],
+    enabled: input !== "",
+    queryFn: async ({ signal }): Promise<{ items: { word: string; mediaStatus: "available" | "missing" | "unknown"; videoUrl: string | null }[] }> => {
+      const response = await fetch(`/api/content/dictionary-translation?${new URLSearchParams({ text: input })}`, { signal });
+      if (!response.ok) throw new Error("VSL translation is unavailable.");
+      return response.json();
+    },
+    retry: false,
+  });
+  const items = query.data?.items ?? [];
+  const active = items[selected];
+  return (
+    <Card className="space-y-4 p-5">
+      <p className="text-sm text-muted-foreground">VSL matches text to vocabulary clips in input order. It does not translate VSL grammar.</p>
+      <form className="space-y-3" onSubmit={(event) => {
+        event.preventDefault();
+        setInput(draft.trim());
+        setSelected(0);
+      }}>
+        <label className="block text-sm font-medium" htmlFor="vsl-translation">Vietnamese text</label>
+        <textarea id="vsl-translation" className="min-h-24 w-full rounded-md border bg-background p-2" value={draft} maxLength={120} onChange={(event) => setDraft(event.target.value)} placeholder="anh em" />
+        <Button type="submit" disabled={!/[\p{L}\p{N}]/u.test(draft)}>Find VSL signs</Button>
+      </form>
+      {input && query.isPending && <p role="status">Finding signs...</p>}
+      {query.isError && <p role="status">VSL translation is unavailable. Try again.</p>}
+      {items.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {items.map((item, index) => (
+            <Button type="button" key={index} aria-pressed={index === selected} variant={index === selected ? "default" : "outline"} onClick={() => setSelected(index)}>
+              {item.word}{item.mediaStatus === "missing" ? " (video missing)" : item.mediaStatus === "unknown" ? " (unknown)" : ""}
+            </Button>
+          ))}
+        </div>
+      )}
+      {active?.videoUrl && <SignVideo key={selected} src={active.videoUrl} controls autoPlay muted playsInline className="max-h-96 w-full rounded-md bg-black" onEnded={() => {
+        if (items[selected + 1]?.videoUrl) setSelected(selected + 1);
+      }} />}
+      {active && !active.videoUrl && <p role="status">{active.mediaStatus === "missing" ? "No video is available for this sign." : "This word is outside the VSL vocabulary."}</p>}
+    </Card>
+  );
+}
+
 export default function Translate() {
+  const [language, setLanguage] = useState<"asl" | "vsl">("asl");
   const [draftInput, setDraftInput] = useState("");
   const [generatedInput, setGeneratedInput] = useState("");
   const [isPlaying, setIsPlaying] = useState(false);
@@ -534,8 +438,10 @@ export default function Translate() {
   const [frameIndex, setFrameIndex] = useState(0);
   const [landmarkData, setLandmarkData] = useState<LandmarkData | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [usingDemo, setUsingDemo] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const animationRef = useRef<number>();
+  const generationTimerRef = useRef<number>();
   const lastTickRef = useRef(0);
 
   const animation = useMemo(
@@ -560,19 +466,18 @@ export default function Translate() {
 
     async function loadLandmarks() {
       try {
-        setLoadError("");
-        const response = await fetch(LANDMARK_DATA_URL);
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        const json = (await response.json()) as LandmarkData;
-        if (!cancelled) {
-          setLandmarkData(json);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setLoadError("");
-          setLandmarkData(createFallbackLandmarkData());
+        const data = await fetchLandmarks(LANDMARK_DATA_URL);
+        if (!cancelled) setLandmarkData(data);
+      } catch {
+        if (cancelled) return;
+        try {
+          const demo = await fetchLandmarks(DEMO_LANDMARK_DATA_URL);
+          if (cancelled) return;
+          const digits = Object.fromEntries(numberNames.map((name, digit) => [String(digit), demo[name]]));
+          setLandmarkData({ ...demo, ...digits });
+          setUsingDemo(true);
+        } catch {
+          if (!cancelled) setLoadError("Landmark samples could not be loaded.");
         }
       }
     }
@@ -588,6 +493,8 @@ export default function Translate() {
     setFrameIndex(0);
     setHasCompleted(false);
   }, [generatedInput]);
+
+  useEffect(() => () => window.clearTimeout(generationTimerRef.current), []);
 
   useEffect(() => {
     if (canvasRef.current) {
@@ -636,9 +543,11 @@ export default function Translate() {
           ? "Completed"
           : animation.frames.length > 0
             ? "Ready"
-            : "Waiting";
+            : hasGeneratedInput
+              ? "No playable signs"
+              : "Waiting";
   const actionHint = !landmarkData
-    ? "Loading signs..."
+    ? loadError || "Loading signs..."
     : !hasDraftInput
       ? "Enter a sentence to begin."
       : draftInput.length > 120
@@ -651,22 +560,24 @@ export default function Translate() {
     setIsPlaying(false);
     setHasCompleted(false);
 
-    window.setTimeout(() => {
-      setGeneratedInput(draftInput.trim());
-      setFrameIndex(0);
-      setIsGenerating(false);
-      lastTickRef.current = performance.now();
-      setIsPlaying(true);
+    generationTimerRef.current = window.setTimeout(() => {
+      playTranslation(draftInput.trim());
     }, 180);
+  };
+
+  const playTranslation = (input: string) => {
+    window.clearTimeout(generationTimerRef.current);
+    setGeneratedInput(input);
+    setFrameIndex(0);
+    lastTickRef.current = performance.now();
+    setIsGenerating(false);
+    setIsPlaying(buildAnimation(input, landmarkData).frames.length > 0);
+    setHasCompleted(false);
   };
 
   const handleSample = (sample: string) => {
     setDraftInput(sample);
-    setGeneratedInput(sample);
-    setFrameIndex(0);
-    lastTickRef.current = performance.now();
-    setIsPlaying(true);
-    setHasCompleted(false);
+    playTranslation(sample);
   };
 
   return (
@@ -678,7 +589,7 @@ export default function Translate() {
             title="Text to Sign Translation"
             description="Turn everyday sentences into clear visual sign sequences with an elegant, focused playback experience."
             icon={<Type className="h-6 w-6" />}
-            aside={
+            aside={language === "asl" && (
               <Badge
                 className="w-fit border border-emerald-200 bg-emerald-50 px-4 py-2 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-300"
                 role="status"
@@ -686,8 +597,26 @@ export default function Translate() {
               >
                 {statusLabel}
               </Badge>
-            }
+            )}
           />
+          <label className="my-4 flex items-center gap-2 text-sm">
+            Sign language
+            <select className="rounded-md border bg-background p-2" value={language} onChange={(event) => {
+              const next = event.target.value === "vsl" ? "vsl" : "asl";
+              setLanguage(next);
+              if (next === "vsl") {
+                window.clearTimeout(generationTimerRef.current);
+                setIsGenerating(false);
+                setIsPlaying(false);
+              }
+            }}>
+              <option value="asl">ASL</option>
+              <option value="vsl">VSL</option>
+            </select>
+          </label>
+          {language === "vsl" && <VslTranslation />}
+          <div hidden={language === "vsl"}>
+
 
           <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(340px,0.78fr)_minmax(0,1.22fr)]">
             <section className="space-y-4">
@@ -699,7 +628,9 @@ export default function Translate() {
                   <div>
                     <h2 className="text-xl font-semibold">Enter Text</h2>
                     <p className="text-sm text-muted-foreground">
-                      Short daily sentences work best.
+                      {usingDemo
+                        ? "Local ASL samples cover numbers 0 to 6."
+                        : "Short daily sentences work best."}
                     </p>
                   </div>
                 </div>
@@ -714,7 +645,7 @@ export default function Translate() {
                   onChange={(event) => setDraftInput(event.target.value)}
                   maxLength={160}
                   className="min-h-32 resize-none text-base focus-visible:ring-2 focus-visible:ring-primary"
-                  placeholder="Example: hello, thank you, good morning"
+                  placeholder={usingDemo ? "Example: zero one two" : "Example: hello, thank you, good morning"}
                 />
                 <div className="mt-2 flex items-center justify-between gap-3 text-sm">
                   <p
@@ -752,10 +683,7 @@ export default function Translate() {
                     variant="outline"
                     onClick={() => {
                       setDraftInput("");
-                      setGeneratedInput("");
-                      setFrameIndex(0);
-                      setIsPlaying(false);
-                      setHasCompleted(false);
+                      playTranslation("");
                     }}
                     disabled={!draftInput && !generatedInput}
                     className="gap-2"
@@ -769,7 +697,7 @@ export default function Translate() {
                 <div className="mt-4">
                   <p className="mb-2 text-sm font-medium">Examples</p>
                   <div className="flex flex-wrap gap-2">
-                    {samples.map((sample) => (
+                    {(usingDemo ? demoSamples : samples).map((sample) => (
                       <Button
                         key={sample}
                         type="button"
@@ -864,7 +792,9 @@ export default function Translate() {
                           ? "Completed"
                           : animation.frames.length > 0
                             ? "Ready"
-                            : "Empty"}
+                            : hasGeneratedInput
+                              ? "No playable signs"
+                              : "Empty"}
                   </Badge>
                 </div>
 
@@ -914,7 +844,7 @@ export default function Translate() {
                         setIsPlaying(true);
                         setHasCompleted(false);
                       }}
-                      disabled={!landmarkData || animation.frames.length === 0}
+                      disabled={isGenerating || animation.frames.length === 0}
                       className="gap-2"
                       aria-label={
                         isPlaying ? "Pause animation" : "Play animation"
@@ -936,7 +866,7 @@ export default function Translate() {
                         setIsPlaying(true);
                         setHasCompleted(false);
                       }}
-                      disabled={!landmarkData || animation.frames.length === 0}
+                      disabled={isGenerating || animation.frames.length === 0}
                       className="gap-2"
                     >
                       <RotateCcw className="h-4 w-4" />
@@ -982,6 +912,7 @@ export default function Translate() {
                 </div>
               </Card>
             </section>
+          </div>
           </div>
         </div>
       </main>

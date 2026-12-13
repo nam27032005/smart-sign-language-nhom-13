@@ -10,13 +10,13 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import {
-  Play,
   CheckCircle2,
   XCircle,
   Sparkles,
   Hand,
   Star,
 } from "lucide-react";
+import SignVideo from "@/components/SignVideo";
 import { categoryLabels, difficultyLabels } from "@shared/vocabulary";
 
 const quizTypeLabels: Record<string, string> = {
@@ -309,8 +309,9 @@ export default function QuizComponent({
               {currentCard && (
                 <div className="space-y-3">
                   <div className="w-full mx-auto rounded-lg overflow-hidden bg-black flex items-center justify-center">
-                    <video
-                      key={currentCard.id}
+                    <SignVideo
+                      key={currentCard.videoUrl}
+                      src={currentCard.videoUrl}
                       className="w-full h-auto max-h-64 bg-black lg:max-h-[22rem]"
                       controls
                       autoPlay
@@ -318,19 +319,7 @@ export default function QuizComponent({
                       muted
                       preload="metadata"
                       playsInline
-                    >
-                      <source
-                        key={currentCard.videoUrl}
-                        src={currentCard.videoUrl}
-                        type="video/mp4"
-                      />
-                      <div className="flex items-center justify-center h-64 bg-muted text-muted-foreground">
-                        <div className="text-center">
-                          <Play className="h-12 w-12 mx-auto mb-2 opacity-50" />
-                          <p className="text-sm">No video</p>
-                        </div>
-                      </div>
-                    </video>
+                    />
                   </div>
 
                   <div className="text-center space-y-1">

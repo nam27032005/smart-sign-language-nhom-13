@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 try:
     import mediapipe as mp
@@ -40,8 +40,9 @@ def image_bytes_to_bgr(contents: bytes) -> np.ndarray:
     if not contents:
         raise ValueError("No image bytes provided")
 
-    image = Image.open(io.BytesIO(contents)).convert("RGB")
-    return cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+    with Image.open(io.BytesIO(contents), formats=["JPEG", "PNG", "WEBP"]) as source:
+        image = ImageOps.exif_transpose(source).convert("RGB")
+        return cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
 
 
 def load_mapping(mapping_path: Path) -> tuple[list[str], dict[str, Any]]:
@@ -147,7 +148,8 @@ def calibrate_probabilities(probs: np.ndarray, temperature: float) -> np.ndarray
 
 
 class HolisticLandmarkExtractor:
-    def __init__(self, hand_task_path: Path, pose_task_path: Path):
+    def __init__(self, hand_task_path: Path, pose_task_path: Path, *,
+                 vsl_features: bool = False, video_mode: bool = False):
         if not MEDIAPIPE_AVAILABLE:
             raise RuntimeError("mediapipe tasks is not installed")
         if not hand_task_path.exists():
@@ -158,6 +160,8 @@ class HolisticLandmarkExtractor:
         self.hand_task_path = hand_task_path
         self.pose_task_path = pose_task_path
         self.backend = "mediapipe-tasks-hands-pose"
+        self.vsl_features = vsl_features
+        running_mode = mp_vision.RunningMode.VIDEO if video_mode else mp_vision.RunningMode.IMAGE
 
         self.hand_detector = mp_vision.HandLandmarker.create_from_options(
             mp_vision.HandLandmarkerOptions(
@@ -166,7 +170,7 @@ class HolisticLandmarkExtractor:
                 min_hand_detection_confidence=0.3,
                 min_hand_presence_confidence=0.3,
                 min_tracking_confidence=0.3,
-                running_mode=mp_vision.RunningMode.IMAGE,
+                running_mode=running_mode,
             )
         )
         self.pose_detector = mp_vision.PoseLandmarker.create_from_options(
@@ -174,11 +178,22 @@ class HolisticLandmarkExtractor:
                 base_options=mp_python.BaseOptions(model_asset_path=str(pose_task_path)),
                 min_pose_detection_confidence=0.3,
                 min_tracking_confidence=0.3,
-                running_mode=mp_vision.RunningMode.IMAGE,
+                running_mode=running_mode,
             )
         )
 
-    def process(self, image_bgr: np.ndarray) -> dict[str, Any]:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.hand_detector.close()
+        self.pose_detector.close()
+
+    def process(self, image_bgr: np.ndarray, *, timestamp_ms: Optional[int] = None) -> dict[str, Any]:
+        height, width = image_bgr.shape[:2]
+        if self.vsl_features and width > 640:
+            image_bgr = cv2.resize(image_bgr, (640, max(1, int(height * 640 / width))),
+                                   interpolation=cv2.INTER_AREA)
         image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
 
@@ -190,13 +205,17 @@ class HolisticLandmarkExtractor:
         handedness: list[str] = []
         hand_scores: list[float] = []
 
-        hand_result = self.hand_detector.detect(mp_image)
+        hand_result = (self.hand_detector.detect(mp_image) if timestamp_ms is None
+                       else self.hand_detector.detect_for_video(mp_image, timestamp_ms))
         for index, hand_categories in enumerate(hand_result.handedness):
             if index >= len(hand_result.hand_landmarks):
                 continue
 
             category = hand_categories[0]
             hand_label = category.category_name
+            if self.vsl_features:
+                # T11 assigned the opposite hand label for unmirrored video.
+                hand_label = "Right" if hand_label == "Left" else "Left"
             hand_points = hand_result.hand_landmarks[index]
             flat_points = np.array(
                 [[landmark.x, landmark.y, landmark.z] for landmark in hand_points],
@@ -219,25 +238,35 @@ class HolisticLandmarkExtractor:
             handedness.append(hand_label)
             hand_scores.append(float(category.score))
 
-        pose = np.zeros(99, dtype=np.float32)
-        pose_result = self.pose_detector.detect(mp_image)
+        pose = np.zeros(132 if self.vsl_features else 99, dtype=np.float32)
+        pose_result = (self.pose_detector.detect(mp_image) if timestamp_ms is None
+                       else self.pose_detector.detect_for_video(mp_image, timestamp_ms))
         if pose_result.pose_landmarks:
             pose = np.array(
-                [[landmark.x, landmark.y, landmark.z] for landmark in pose_result.pose_landmarks[0]],
+                [
+                    [point.x, point.y, point.z, point.visibility or 0.0]
+                    if self.vsl_features else [point.x, point.y, point.z]
+                    for point in pose_result.pose_landmarks[0]
+                ],
                 dtype=np.float32,
             ).flatten()
 
-        features = np.concatenate([left_hand, right_hand, pose]).astype(np.float32)
-        return {
+        features = np.concatenate(
+            [pose, left_hand, right_hand] if self.vsl_features else [left_hand, right_hand, pose]
+        )
+        result = {
             "features": features,
             "landmarks": display_landmarks,
             "handedness": handedness,
             "hand_scores": hand_scores,
             "bbox": bbox_from_landmark_groups(
-                display_landmarks, image_bgr.shape[1], image_bgr.shape[0]
+                display_landmarks, width, height
             ),
             "has_hand": bool(display_landmarks),
         }
+        if self.vsl_features:
+            result["flags"] = np.array([left_hand_set, right_hand_set, bool(pose_result.pose_landmarks)])
+        return result
 
 
 class WlaslLandmarkSequenceModel:
@@ -317,14 +346,17 @@ class WlaslLandmarkSequenceModel:
             "confidence_temperature": self.confidence_temperature,
         }
 
-    def predict(self, image_bgr: np.ndarray) -> dict[str, Any]:
+    def predict(
+        self, image_bgr: np.ndarray, *, feature_buffer: Optional[deque[np.ndarray]] = None
+    ) -> dict[str, Any]:
+        frame_buffer = self.sequence if feature_buffer is None else feature_buffer
         extracted = self.extractor.process(image_bgr)
         if not extracted["has_hand"]:
             return response(
                 "no_hand",
                 "No hand detected",
                 model_name=self.name,
-                frames_ready=len(self.sequence),
+                frames_ready=len(frame_buffer),
                 frames_required=self.sequence_length,
             )
 
@@ -337,11 +369,11 @@ class WlaslLandmarkSequenceModel:
                 np.repeat(features[None, :], self.sequence_length, axis=0).astype(np.float32)
             )
             frames_ready = self.sequence_length
-            self.sequence.clear()
-            self.sequence.extend(sequence)
+            frame_buffer.clear()
+            frame_buffer.extend(sequence)
         else:
-            self.sequence.append(features)
-            frames_ready = len(self.sequence)
+            frame_buffer.append(features)
+            frames_ready = len(frame_buffer)
             if frames_ready < self.sequence_length:
                 return response(
                     "warming_up",
@@ -355,9 +387,9 @@ class WlaslLandmarkSequenceModel:
                     frames_required=self.sequence_length,
                 )
 
-            sequence = normalize_sequence(np.array(self.sequence, dtype=np.float32))
+            sequence = normalize_sequence(np.array(frame_buffer, dtype=np.float32))
 
-        raw_prediction = self.model.predict(np.array([sequence], dtype=np.float32), verbose=0)[0]
+        raw_prediction = self.model(sequence[None, ...], training=False).numpy()[0]
         prediction = calibrate_probabilities(raw_prediction, self.confidence_temperature)
         class_id = int(np.argmax(prediction))
         confidence = float(prediction[class_id])

@@ -9,7 +9,7 @@ import {
   updateAvatarSchema,
   User,
 } from "../models/user";
-import { generateToken } from "../auth";
+import { extractToken, generateToken, revokeToken } from "../auth";
 
 const router = Router();
 const userService = new UserService();
@@ -231,7 +231,8 @@ router.put(
 
 // POST /api/auth/logout
 router.post("/logout", (req: Request, res: Response) => {
-  // JWT logout is just client-side: remove token from storage
+  const token = extractToken(req.headers.authorization);
+  if (token) revokeToken(token);
   return res.status(200).json({ message: "Logout successful" });
 });
 

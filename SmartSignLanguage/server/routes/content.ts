@@ -2,11 +2,16 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { getDatabase } from "../db";
 import { requireAdmin, requireAuth } from "../middleware/auth";
+import { listVsl, searchVsl, translateVsl, vslEntry, vslVideo } from "../vsl-catalog";
 import { writeAdminAudit } from "../admin-audit";
 
 const router = Router();
 
-router.use(requireAuth, requireAdmin);
+const dictionaryAliases = new Map([
+  ["good bye", "greet-goodbye"],
+  ["thank you", "greet-thankyou"],
+  ["thank-you", "greet-thankyou"],
+]);
 
 const jsonArray = (value: unknown): string[] => {
   if (!value) return [];
@@ -113,6 +118,83 @@ const mapQuizQuestionRow = (row: Record<string, unknown>) => ({
   createdAt: String(row.createdAt),
   updatedAt: String(row.updatedAt),
 });
+
+const publicDictionarySelect = `
+  SELECT s.id, s.word, s.category, s.difficulty, s.description, s.example,
+         (
+           SELECT NULLIF(TRIM(m.url), '') FROM sign_media m
+           WHERE m.signId = s.id AND m.type = 'video' AND m.isPrimary = 1
+           ORDER BY m.updatedAt DESC, m.id LIMIT 1
+         ) AS videoUrl
+  FROM signs s
+  WHERE s.status = 'published'
+`;
+
+function publicDictionaryEntry(row: Record<string, unknown>) {
+  return {
+    ...row,
+    mediaStatus: row.videoUrl ? "available" : "missing",
+  };
+}
+
+router.get("/dictionary", (req, res) => {
+  const query = z.string().max(120).trim().regex(/[\p{L}\p{N}]/u).safeParse(req.query.q);
+  if (!query.success) {
+    return res.status(400).json({ error: "Enter a word or phrase of up to 120 characters." });
+  }
+
+  if (req.query.language === "vsl") return res.json({ entries: searchVsl(query.data) });
+
+  const normalized = query.data.toLowerCase().replace(/\s+/g, " ");
+  const alias = dictionaryAliases.get(normalized) ?? "";
+  const db = getDatabase();
+  try {
+    const rows = db.prepare(`
+      ${publicDictionarySelect}
+      AND (instr(lower(s.word), @query) > 0 OR s.id = @alias)
+      ORDER BY CASE WHEN lower(s.word) = @query OR s.id = @alias THEN 0 ELSE 1 END,
+               s.word COLLATE NOCASE, s.id
+      LIMIT 100
+    `).all({ query: normalized, alias }) as Record<string, unknown>[];
+    return res.json({ entries: rows.map(publicDictionaryEntry) });
+  } finally {
+    db.close();
+  }
+});
+
+router.get("/vsl-catalog", (_req, res) => res.json({ entries: listVsl() }));
+
+router.get("/dictionary-translation", (req, res) => {
+  const input = z.string().max(120).trim().regex(/[\p{L}\p{N}]/u).safeParse(req.query.text);
+  if (!input.success) return res.status(400).json({ error: "Enter a word or phrase of up to 120 characters." });
+  return res.json({ items: translateVsl(input.data) });
+});
+
+router.get("/dictionary-media/:id", (req, res) => {
+  const file = vslVideo(req.params.id);
+  if (!file) return res.sendStatus(404);
+  return res.sendFile(file);
+});
+
+router.get("/dictionary/:id", (req, res) => {
+  if (req.query.language === "vsl") {
+    const entry = vslEntry(req.params.id);
+    if (!entry) return res.status(404).json({ error: "Vocabulary entry not found." });
+    return res.json({ entry });
+  }
+
+  const db = getDatabase();
+  try {
+    const row = db.prepare(`${publicDictionarySelect} AND s.id = ?`)
+      .get(req.params.id) as Record<string, unknown> | undefined;
+    if (!row) return res.status(404).json({ error: "Vocabulary entry not found." });
+    return res.json({ entry: publicDictionaryEntry(row) });
+  } finally {
+    db.close();
+  }
+});
+
+router.use(requireAuth, requireAdmin);
 
 router.get("/signs", (_req: Request, res: Response) => {
   const db = getDatabase();

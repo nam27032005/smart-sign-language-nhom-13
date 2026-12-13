@@ -89,8 +89,12 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   logout: async () => {
+    const token = get().token;
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
     } finally {
       set({ user: null, token: null, isAuthenticated: false });
       localStorage.removeItem("auth_token");

@@ -1,10 +1,17 @@
-import { Router, Request, Response } from "express";
+import { Router, Request, Response, raw } from "express";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth";
 import { getDatabase } from "../db";
 import { vocabularyCards } from "../../shared/vocabulary";
 
 const router = Router();
+const receiptSecret = process.env.JWT_SECRET
+  ? createHmac("sha256", process.env.JWT_SECRET).update("recognition-practice-receipt").digest()
+  : randomBytes(32);
+const receiptAudience = "recognition-practice";
+const normalizeLabel = (label: string) => label.trim().toLowerCase();
 
 const progressSchema = z.object({
   cardId: z.string().min(1),
@@ -38,8 +45,6 @@ const syncSchema = z.object({
         ]),
         quizScore: z.number().int().nullable().optional(),
         quizPassed: z.boolean(),
-        recognitionAttempts: z.number().int().nonnegative(),
-        recognitionCorrect: z.number().int().nonnegative(),
         startedAt: z.string().nullable().optional(),
         completedAt: z.string().nullable().optional(),
         updatedAt: z.string(),
@@ -49,6 +54,8 @@ const syncSchema = z.object({
 });
 
 const recognitionPracticeSchema = z.object({
+  attemptId: z.string().uuid(),
+  practiceReceipt: z.string().min(1).max(4096),
   lessonId: z.string().min(1),
   cardId: z.string().min(1),
   expectedWord: z.string().min(1),
@@ -566,7 +573,7 @@ router.put("/progress", authMiddleware, (req: Request, res: Response) => {
       )
       VALUES (
         @id, @userId, @lessonId, @status, @currentStep, @quizScore, @quizPassed,
-        @recognitionAttempts, @recognitionCorrect, @startedAt, @completedAt,
+        0, 0, @startedAt, @completedAt,
         @updatedAt
       )
       ON CONFLICT(userId, lessonId) DO UPDATE SET
@@ -574,8 +581,6 @@ router.put("/progress", authMiddleware, (req: Request, res: Response) => {
         currentStep = excluded.currentStep,
         quizScore = excluded.quizScore,
         quizPassed = excluded.quizPassed,
-        recognitionAttempts = excluded.recognitionAttempts,
-        recognitionCorrect = excluded.recognitionCorrect,
         startedAt = excluded.startedAt,
         completedAt = excluded.completedAt,
         updatedAt = excluded.updatedAt
@@ -634,8 +639,6 @@ router.put("/progress", authMiddleware, (req: Request, res: Response) => {
           currentStep: item.currentStep,
           quizScore: item.quizScore ?? null,
           quizPassed: item.quizPassed ? 1 : 0,
-          recognitionAttempts: item.recognitionAttempts,
-          recognitionCorrect: item.recognitionCorrect,
           startedAt: item.startedAt ?? null,
           completedAt: item.completedAt ?? null,
           updatedAt: item.updatedAt,
@@ -655,6 +658,65 @@ router.put("/progress", authMiddleware, (req: Request, res: Response) => {
 });
 
 router.post(
+  "/recognition-practice/predict",
+  authMiddleware,
+  raw({ type: "multipart/form-data", limit: "2mb" }),
+  async (req, res) => {
+    const { lessonId, cardId, session_id } = req.query;
+    const contentType = req.get("Content-Type");
+    if (typeof lessonId !== "string" || typeof cardId !== "string" ||
+        typeof session_id !== "string" || !session_id || session_id.length > 128 ||
+        !contentType || !Buffer.isBuffer(req.body) || !req.body.length) {
+      return res.status(400).json({ error: "A lesson, card, session and frame are required." });
+    }
+
+    const db = getDatabase();
+    let sign: { word: string } | undefined;
+    try {
+      sign = db.prepare(`
+        SELECT signs.word FROM lesson_signs
+        JOIN signs ON signs.id = lesson_signs.signId
+        JOIN lessons ON lessons.id = lesson_signs.lessonId
+        WHERE lessonId = ? AND signId = ? AND lessons.status = 'published'
+          AND signs.status = 'published'
+      `).get(lessonId, cardId) as typeof sign;
+    } finally {
+      db.close();
+    }
+    if (!sign) return res.status(404).json({ error: "Lesson card not found." });
+
+    const userId = req.user!.userId;
+    try {
+      const url = new URL("/api/predict", process.env.INFERENCE_URL || "http://localhost:8000");
+      url.searchParams.set("mode", "words");
+      url.searchParams.set("session_id", createHash("sha256")
+        .update(JSON.stringify([userId, lessonId, cardId, session_id])).digest("hex"));
+      const upstream = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": contentType },
+        body: new Uint8Array(req.body),
+        signal: AbortSignal.timeout(15000),
+        redirect: "error",
+      });
+      if (!upstream.ok) return res.status(502).json({ error: "Recognition could not process this frame." });
+      const result = await upstream.json();
+      if (result.status === "success" && typeof result.gesture === "string" &&
+          typeof result.confidence === "number" && result.confidence >= 0 && result.confidence <= 1) {
+        result.practiceReceipt = jwt.sign({
+          lessonId, cardId, expectedWord: sign.word, predictedWord: result.gesture,
+          confidence: result.confidence,
+        }, receiptSecret, {
+          subject: userId, audience: receiptAudience, jwtid: randomUUID(), expiresIn: "15m",
+        });
+      }
+      return res.json(result);
+    } catch {
+      return res.status(503).json({ error: "Recognition is currently unavailable." });
+    }
+  },
+);
+
+router.post(
   "/recognition-practice",
   authMiddleware,
   (req: Request, res: Response) => {
@@ -664,48 +726,94 @@ router.post(
       return res.status(400).json({ error: parsed.error.errors });
     }
 
+    const userId = req.user!.userId;
+    let receipt: jwt.JwtPayload;
+    try {
+      receipt = jwt.verify(parsed.data.practiceReceipt, receiptSecret, {
+        subject: userId, audience: receiptAudience, algorithms: ["HS256"],
+      }) as jwt.JwtPayload;
+      if (!receipt.jti || receipt.lessonId !== parsed.data.lessonId ||
+          receipt.cardId !== parsed.data.cardId ||
+          normalizeLabel(receipt.expectedWord) !== normalizeLabel(parsed.data.expectedWord) ||
+          normalizeLabel(receipt.predictedWord) !== normalizeLabel(parsed.data.predictedWord) ||
+          receipt.confidence !== parsed.data.confidence) {
+        return res.status(403).json({ error: "Prediction does not match this practice result." });
+      }
+    } catch {
+      return res.status(403).json({ error: "Prediction receipt is invalid or expired." });
+    }
+
     const db = getDatabase();
-    const createdAt = parsed.data.createdAt || new Date().toISOString();
-    const id = `${req.user!.userId}:${parsed.data.lessonId}:${parsed.data.cardId}:${Date.now()}`;
+    const createdAt = new Date().toISOString();
+    const id = `${userId}:prediction:${receipt.jti}`;
+    const matchesTarget = normalizeLabel(receipt.expectedWord) === normalizeLabel(receipt.predictedWord);
+    const passedThreshold = matchesTarget && receipt.confidence >= 0.75 && parsed.data.passedThreshold;
+    const isCorrect = passedThreshold && parsed.data.isCorrect;
 
     try {
-      db.prepare(
+      const saved = db.transaction(() => {
+        const inserted = db.prepare(
         `
           INSERT INTO user_recognition_practice (
-            id, userId, lessonId, cardId, expectedWord, predictedWord,
+            id, userId, attemptId, lessonId, cardId, expectedWord, predictedWord,
             isCorrect, confidence, confusedWith, suggestion, attemptCount,
             durationMs, stabilityScore, passedThreshold, createdAt
           )
           VALUES (
-            @id, @userId, @lessonId, @cardId, @expectedWord, @predictedWord,
+            @id, @userId, @attemptId, @lessonId, @cardId, @expectedWord, @predictedWord,
             @isCorrect, @confidence, @confusedWith, @suggestion, @attemptCount,
             @durationMs, @stabilityScore, @passedThreshold, @createdAt
           )
+          ON CONFLICT DO NOTHING
         `,
       ).run({
         id,
-        userId: req.user!.userId,
+        userId,
+        attemptId: parsed.data.attemptId,
         lessonId: parsed.data.lessonId,
         cardId: parsed.data.cardId,
         expectedWord: parsed.data.expectedWord,
         predictedWord: parsed.data.predictedWord,
-        isCorrect: parsed.data.isCorrect ? 1 : 0,
+        isCorrect: isCorrect ? 1 : 0,
         confidence: parsed.data.confidence,
         confusedWith: parsed.data.confusedWith || null,
         suggestion: parsed.data.suggestion || null,
         attemptCount: parsed.data.attemptCount,
         durationMs: parsed.data.durationMs,
         stabilityScore: parsed.data.stabilityScore,
-        passedThreshold: parsed.data.passedThreshold ? 1 : 0,
+        passedThreshold: passedThreshold ? 1 : 0,
         createdAt,
       });
+        if (inserted.changes) {
+          db.prepare(`
+            INSERT INTO user_lesson_progress (
+              id, userId, lessonId, status, currentStep, recognitionAttempts,
+              recognitionCorrect, startedAt, updatedAt
+            ) VALUES (?, ?, ?, 'in-progress', 'recognition', 1, ?, ?, ?)
+            ON CONFLICT(userId, lessonId) DO UPDATE SET
+              recognitionAttempts = recognitionAttempts + 1,
+              recognitionCorrect = recognitionCorrect + excluded.recognitionCorrect,
+              status = CASE WHEN quizPassed = 1 AND excluded.recognitionCorrect = 1 THEN 'completed' ELSE status END,
+              currentStep = CASE WHEN status = 'completed' OR (quizPassed = 1 AND excluded.recognitionCorrect = 1) THEN 'completed' ELSE 'recognition' END,
+              completedAt = CASE WHEN quizPassed = 1 AND excluded.recognitionCorrect = 1 THEN COALESCE(completedAt, excluded.updatedAt) ELSE completedAt END,
+              updatedAt = excluded.updatedAt
+          `).run(
+            `${userId}:${parsed.data.lessonId}`, userId, parsed.data.lessonId,
+            isCorrect ? 1 : 0, createdAt, createdAt,
+          );
+        }
+        return db.prepare("SELECT * FROM user_recognition_practice WHERE id = ?").get(id) as {
+          isCorrect: number;
+          passedThreshold: number;
+        } | undefined;
+      })();
 
+      if (!saved) return res.status(409).json({ error: "This attempt has already been saved." });
       return res.status(201).json({
         result: {
-          id,
-          userId: req.user!.userId,
-          ...parsed.data,
-          createdAt,
+          ...saved,
+          isCorrect: saved.isCorrect === 1,
+          passedThreshold: saved.passedThreshold === 1,
         },
       });
     } catch (error) {

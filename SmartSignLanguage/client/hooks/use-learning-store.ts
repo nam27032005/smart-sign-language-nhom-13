@@ -23,6 +23,8 @@ export interface UserLessonProgress {
 }
 
 export interface RecognitionPracticeResult {
+  attemptId?: string;
+  practiceReceipt?: string;
   lessonId: string;
   cardId: string;
   expectedWord: string;
@@ -129,12 +131,15 @@ interface LearningStore {
 
   // Server synchronization for authenticated users
   isSyncing: boolean;
+  progressSyncErrorFor: string | null;
+  progressSyncPendingFor: string | null;
   lastSyncedAt?: string;
   syncFromServer: (userId: string) => Promise<void>;
   syncToServer: (userId: string) => Promise<void>;
 }
 
 const getAuthToken = () => localStorage.getItem("auth_token");
+let progressSyncSequence = 0;
 
 type LearningEventPayload = {
   eventType:
@@ -186,6 +191,8 @@ export const useLearningStore = create<LearningStore>()(
       lessonProgress: new Map(),
       streaks: new Map(),
       isSyncing: false,
+      progressSyncErrorFor: null,
+      progressSyncPendingFor: null,
       lastSyncedAt: undefined,
 
       addProgress: (cardId, userId) => {
@@ -554,18 +561,14 @@ export const useLearningStore = create<LearningStore>()(
       },
 
       saveRecognitionPracticeResult: async (userId, result) => {
-        get().recordLessonRecognition(
-          result.lessonId,
-          userId,
-          result.isCorrect,
-        );
-        const progress = get().getLessonProgress(result.lessonId, userId);
-        if (result.isCorrect && progress?.quizPassed) {
-          get().completeLesson(result.lessonId, userId);
-        }
-
         const token = getAuthToken();
-        if (!token || userId === "guest") return;
+        if (!token || userId === "guest") {
+          get().recordLessonRecognition(result.lessonId, userId, result.isCorrect);
+          if (result.isCorrect && get().getLessonProgress(result.lessonId, userId)?.quizPassed) {
+            get().completeLesson(result.lessonId, userId);
+          }
+          return;
+        }
 
         try {
           const response = await fetch("/api/learning/recognition-practice", {
@@ -574,12 +577,14 @@ export const useLearningStore = create<LearningStore>()(
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify(result),
+            body: JSON.stringify({ ...result, attemptId: result.attemptId ?? crypto.randomUUID() }),
           });
 
           if (!response.ok) {
-            throw new Error("Unable to save recognition practice");
+            const body = await response.json().catch(() => ({}));
+            throw new Error(typeof body.error === "string" ? body.error : "Unable to save recognition practice");
           }
+          await get().syncFromServer(userId);
           void trackLearningEvent({
             eventType: "recognition_attempted",
             lessonId: result.lessonId,
@@ -597,7 +602,7 @@ export const useLearningStore = create<LearningStore>()(
             },
           });
         } catch (error) {
-          console.error("Failed to save recognition practice:", error);
+          throw error;
         }
       },
 
@@ -754,6 +759,8 @@ export const useLearningStore = create<LearningStore>()(
       syncToServer: async (userId) => {
         const token = getAuthToken();
         if (!token || userId === "guest") return;
+        const sequence = ++progressSyncSequence;
+        set({ progressSyncPendingFor: userId, progressSyncErrorFor: null });
 
         const store = get();
         const userProgress = Array.from(store.progress.values()).filter(
@@ -784,9 +791,14 @@ export const useLearningStore = create<LearningStore>()(
             throw new Error("Unable to sync learning progress");
           }
 
-          set({ lastSyncedAt: new Date().toISOString() });
+          if (sequence === progressSyncSequence) {
+            set({ lastSyncedAt: new Date().toISOString(), progressSyncPendingFor: null });
+          }
         } catch (error) {
           console.error("Failed to sync learning progress to server:", error);
+          if (sequence === progressSyncSequence) {
+            set({ progressSyncErrorFor: userId, progressSyncPendingFor: null });
+          }
         }
       },
     }),

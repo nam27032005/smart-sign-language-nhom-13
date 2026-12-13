@@ -9,8 +9,10 @@ import { curatedSignMetadata } from "../shared/sign-metadata";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const dataDir = path.join(__dirname, "..", "data");
-const dbPath = path.join(dataDir, "app.db");
+const dbPath = process.env.DATABASE_PATH
+  ? path.resolve(process.env.DATABASE_PATH)
+  : path.join(__dirname, "..", "data", "app.db");
+const dataDir = path.dirname(dbPath);
 
 // Ensure data directory exists
 try {
@@ -21,6 +23,10 @@ try {
 
 export function initializeDatabase() {
   const db = new Database(dbPath);
+  db.exec(`CREATE TABLE IF NOT EXISTS revoked_tokens (
+    digest TEXT PRIMARY KEY,
+    expiresAt INTEGER NOT NULL
+  )`);
 
   // Enable foreign keys
   db.pragma("foreign_keys = ON");
@@ -155,6 +161,11 @@ export function initializeDatabase() {
       FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
     )
   `);
+
+  addColumnIfMissing(db, "user_recognition_practice", "attemptId",
+    "ALTER TABLE user_recognition_practice ADD COLUMN attemptId TEXT");
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS recognition_practice_attempt
+    ON user_recognition_practice(userId, attemptId)`);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS user_learning_events (

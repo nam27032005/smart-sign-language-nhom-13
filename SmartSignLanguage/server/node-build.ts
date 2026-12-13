@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createServer } from "./index";
-import * as express from "express";
+import express from "express";
 
 const app = createServer();
 const port = process.env.PORT || 3000;
@@ -13,10 +13,13 @@ const distPath = path.join(__dirname, "../spa");
 app.use(express.static(distPath));
 
 // Handle React Router - serve index.html for all non-API routes
-app.get("*", (req, res) => {
+app.get("/{*path}", (req, res) => {
   // Don't serve index.html for API routes
-  if (req.path.startsWith("/api/") || req.path.startsWith("/health")) {
+  if (req.path === "/api" || req.path.startsWith("/api/") || req.path.startsWith("/health")) {
     return res.status(404).json({ error: "API endpoint not found" });
+  }
+  if (req.path.startsWith("/data/")) {
+    return res.status(404).json({ error: "Data resource not found" });
   }
 
   res.sendFile(path.join(distPath, "index.html"));
